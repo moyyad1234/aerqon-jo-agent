@@ -244,7 +244,7 @@ async def submit_citizen_report(
         "incident": incident_data,
         "summary": result["summary"],
         "trace": result["trace"],
-        "first_aid": FIRST_AID_PROTOCOLS[aid_key] if incident_data else None,
+        "first_aid": (FIRST_AID_PROTOCOLS[aid_key] if incident_data else None) if incident_data else None,
     }
 
 
