@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+google-genai
+requests
+python-dotenv
+pyserial
+python-multipart
+streamlit
+folium
+pydeck

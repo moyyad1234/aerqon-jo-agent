@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AERQON JO — غرفة عمليات الدفاع المدني</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: 'Segoe UI', Tahoma, sans-serif; }
+    body { margin: 0; background: #0F172A; color: #F8FAFC; }
+    header { background: #0F2942; padding: 14px 22px; display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0E7490; flex-wrap: wrap; gap: 10px; }
+    header h1 { margin: 0; font-size: 19px; color: #fff; }
+    .top-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .btn { border: none; padding: 8px 13px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 13px; color: #fff; text-decoration: none; }
+    .btn-sim { background: #0E7490; }
+    .btn-3d { background: #059669; }
+    .btn-reset { background: #475569; }
+    .btn-citizen { background: #D97706; }
+    .grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; padding: 16px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .panel { background: #1E293B; border: 1px solid #334155; border-radius: 12px; padding: 14px; margin-bottom: 14px; }
+    .panel h2 { margin: 0 0 10px; font-size: 16px; color: #38BDF8; border-bottom: 1px solid #334155; padding-bottom: 6px; }
+    #map { height: 360px; border-radius: 10px; border: 1px solid #334155; }
+    .hw-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .hw-box { background: #0F172A; border: 1px solid #334155; border-radius: 8px; padding: 10px; text-align: center; }
+    .hw-val { font-size: 18px; font-weight: bold; color: #06B6D4; }
+    .hw-lbl { font-size: 11px; color: #94A3B8; }
+    .inc-card { background: #0F172A; border: 1px solid #334155; border-right: 5px solid #F59E0B; border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+    .inc-card.approved { border-right-color: #10B981; }
+    .inc-card.rejected { border-right-color: #64748B; opacity: 0.7; }
+    .badge { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: bold; }
+    .b-crit { background: #DC2626; color: #fff; }
+    .b-wait { background: #F59E0B; color: #0F172A; }
+    .b-ok { background: #10B981; color: #0F172A; }
+    .ok-gate { display: flex; gap: 8px; margin-top: 10px; }
+    .btn-approve { flex: 1; background: #F59E0B; color: #0F172A; border: none; padding: 10px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 14px; }
+    .btn-reject { background: #EF4444; color: #fff; border: none; padding: 10px 14px; border-radius: 8px; font-weight: bold; cursor: pointer; }
+    details.trace-box { margin-top: 8px; background: #1E293B; border: 1px solid #334155; border-radius: 8px; padding: 8px 10px; font-size: 12px; }
+    details.trace-box summary { cursor: pointer; color: #38BDF8; font-weight: bold; }
+    details.trace-box pre { margin: 6px 0 0; white-space: pre-wrap; direction: ltr; text-align: left; color: #E2E8F0; font-size: 11px; max-height: 150px; overflow-y: auto; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>AERQON JO | غرفة عمليات الدفاع المدني (Dark Command)</h1>
+    <div class="top-actions">
+      <button class="btn btn-sim" onclick="simulateTunnelFlood()">محاكاة طوارئ نفق + تشغيل الوكيل</button>
+      <a class="btn btn-3d" href="http://localhost:8501" target="_blank">🛸 محاكاة الدرون 3D</a>
+      <button class="btn btn-reset" onclick="resetSystem()">إعادة ضبط (Reset)</button>
+      <a class="btn btn-citizen" href="/citizen">واجهة المواطن</a>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div>
+      <div class="panel">
+        <h2>خريطة البؤر ونقاط ملاحة الدرون (Waypoints) ونطاق 10 كم</h2>
+        <div id="map"></div>
+      </div>
+
+      <div class="panel">
+        <h2>عقدة الهاردوير الميدانية (AERQON JO Field Node)</h2>
+        <div class="hw-grid" id="hwGrid"></div>
+        <small id="hwSource" style="color:#94A3B8;display:block;margin-top:8px;"></small>
+      </div>
+    </div>
+
+    <div>
+      <div class="panel">
+        <h2>طابور الأولويات وبوابة الموافقة البشرية (Human OK)</h2>
+        <div id="incidentsList">جاري التحميل...</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: 'OpenStreetMap' });
+    const satLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18, attribution: 'Esri World Imagery' });
+
+    const map = L.map('map', { center: [31.9539, 35.9106], zoom: 11, layers: [osmLayer] });
+    L.control.layers({ '🗺️ خريطة الشوارع (2D)': osmLayer, '🛰️ أقمار صناعية (Satellite)': satLayer }).addTo(map);
+    const layerGroup = L.layerGroup().addTo(map);
+
+    async function loadDashboard() {
+      try {
+        const res = await fetch('/api/incidents');
+        const data = await res.json();
+
+        // 1. Hardware telemetry
+        const hw = data.hardware;
+        document.getElementById('hwGrid').innerHTML = `
+          <div class="hw-box"><div class="hw-val">${hw.water_cm} cm</div><div class="hw-lbl">منسوب المياه</div></div>
+          <div class="hw-box"><div class="hw-val">${hw.dh_dt} cm/s</div><div class="hw-lbl">تسارع السيل (dh/dt)</div></div>
+          <div class="hw-box"><div class="hw-val">${hw.flow_ms} m/s</div><div class="hw-lbl">سرعة الجريان</div></div>
+          <div class="hw-box"><div class="hw-val">${hw.curr_ma} mA</div><div class="hw-lbl">تيار النفق (INA219)</div></div>
+          <div class="hw-box"><div class="hw-val">${hw.trapped ? 'YES!' : 'NO'}</div><div class="hw-lbl">مركبة/محاصر (IR)</div></div>
+          <div class="hw-box"><div class="hw-val" style="font-size:12px;">${hw.status}</div><div class="hw-lbl">حالة القاطع والبوابة</div></div>
+        `;
+        document.getElementById('hwSource').textContent = `المصدر: ${hw.source} | الفرق المتاحة: ${data.crews.map(c => c.crew_id + ':' + c.status).join(' | ')}`;
+
+        // 2. Incidents & Map
+        layerGroup.clearLayers();
+        const listEl = document.getElementById('incidentsList');
+        if (data.incidents.length === 0) {
+          listEl.innerHTML = '<p style="color:#94A3B8">لا توجد بلاغات مسجلة بعد. أرسل بلاغاً من واجهة المواطن أو اضغط زر المحاكاة.</p>';
+          return;
+        }
+
+        listEl.innerHTML = data.incidents.map(inc => {
+          const isWait = inc.status === 'AWAITING_HUMAN_OK';
+          const isOk = inc.status === 'APPROVED_EXECUTED';
+          const cardCls = isOk ? 'approved' : (isWait ? '' : 'rejected');
+
+          if (inc.lat && inc.lon) {
+            const color = isOk ? '#10B981' : '#EF4444';
+            L.circleMarker([inc.lat, inc.lon], { radius: 9, color, fillOpacity: 0.9 })
+              .bindPopup(`<b>#${inc.id} - ${inc.location_text}</b><br>الأولوية: ${inc.priority_score}/100`).addTo(layerGroup);
+            if (isOk) {
+              L.circle([inc.lat, inc.lon], { radius: 10000, color: '#F59E0B', fillOpacity: 0.08 }).addTo(layerGroup);
+            }
+            try {
+              const wps = JSON.parse(inc.waypoints_json || '[]');
+              if (wps.length > 0 && isWait) {
+                const pts = wps.map(w => [w.lat, w.lon]);
+                L.polyline(pts, { color: '#06B6D4', dashArray: '5,5' }).addTo(layerGroup);
+                wps.forEach(w => L.circleMarker([w.lat, w.lon], { radius: 4, color: '#06B6D4' }).bindTooltip(`WP${w.id}: ${w.name}`).addTo(layerGroup));
+              }
+            } catch (_) {}
+          }
+
+          const traceHtml = (inc.trace && inc.trace.length > 0)
+            ? `<details class="trace-box"><summary>🔍 سجل أدوات الوكيل الحقيقية (${inc.trace.length} خطوات)</summary><pre>${JSON.stringify(inc.trace, null, 2)}</pre></details>`
+            : '';
+
+          return `
+            <div class="inc-card ${cardCls}">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <strong>#${inc.id} | ${inc.location_text}</strong>
+                <span class="badge b-crit">الأولوية: ${inc.priority_score} / 100</span>
+              </div>
+              <div style="font-size:13px;color:#CBD5E1;margin-bottom:6px;">
+                <div><strong>الفريق المرشح:</strong> ${inc.assigned_crew} — ${inc.dispatch_note}</div>
+                <div><strong>الطقس الحي:</strong> ${inc.weather_summary}</div>
+                <div><strong>القرار المبرر:</strong> ${inc.agent_reasoning}</div>
+              </div>
+              <span class="badge ${isOk ? 'b-ok' : 'b-wait'}">${inc.status}</span>
+              ${traceHtml}
+              ${isWait ? `
+                <div class="ok-gate">
+                  <button class="btn-approve" onclick="decide(${inc.id}, 'APPROVE')">Human OK: اعتماد (فصل الكهرباء + إغلاق النفق + تنبيه 10 كم)</button>
+                  <button class="btn-reject" onclick="decide(${inc.id}, 'REJECT')">رفض</button>
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }).join('');
+      } catch (e) { console.error(e); }
+    }
+
+    async function decide(id, decision) {
+      const res = await fetch(`/api/incidents/${id}/decision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision, note: 'قرار ضابط العمليات' })
+      });
+      if (res.ok) loadDashboard();
+    }
+
+    async function simulateTunnelFlood() {
+      const btn = document.querySelector('.btn-sim');
+      btn.textContent = 'جاري تشغيل الوكيل...';
+      btn.disabled = true;
+      try {
+        await fetch('/api/hardware/telemetry', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ water_cm: 22.0, dh_dt: 3.8, flow_ms: 3.1, trapped: true, bus_v: 5.0, curr_ma: 145.0, trigger_agent: true, location_text: 'نفق الدوار السابع، عمان' })
+        });
+        loadDashboard();
+      } finally {
+        btn.textContent = 'محاكاة طوارئ نفق + تشغيل الوكيل';
+        btn.disabled = false;
+      }
+    }
+
+    async function resetSystem() {
+      await fetch('/api/hardware/reset', { method: 'POST' });
+      loadDashboard();
+    }
+
+    loadDashboard();
+    setInterval(loadDashboard, 4000);
+  </script>
+</body>
+</html>
