@@ -119,7 +119,7 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'خطأ في الإرسال');
 
-        document.getElementById('aidTitle').textContent = data.first_aid.title;
+        if (data.first_aid) { document.getElementById('aidTitle').textContent = data.first_aid.title;
         document.getElementById('aidSteps').innerHTML = data.first_aid.steps.map(s => `<li>${s}</li>`).join('');
 
         const doNotBox = document.getElementById('aidDoNot');
@@ -132,6 +132,7 @@
         }
 
         document.getElementById('aidRefs').textContent = 'المصدر الطبي المعتمد: ' + data.first_aid.refs;
+        } else { document.getElementById('aidTitle').textContent = 'AERQON JO'; document.getElementById('aidSteps').innerHTML = ''; document.getElementById('aidDoNot').style.display = 'none'; document.getElementById('aidRefs').textContent = ''; }
         document.getElementById('agentSummary').textContent = data.summary;
         document.getElementById('aidCard').style.display = 'block';
       } catch (e) {

@@ -3,7 +3,7 @@ import math
 import os
 import sqlite3
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 import requests
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "aerqon.db")
@@ -23,7 +23,7 @@ LATEST_HARDWARE_STATE: Dict[str, Any] = {
     "updated_at": None,
 }
 
-# حالة الفرق الميدانية (لتطبيق بروتوكول الدفاع المدني: فريق 1 مستمر + فريق 2 للمستجد)
+# حالة الفرق الميدانية (بروتوكول الدفاع المدني: فريق 1 مستمر + فريق 2 للمستجد)
 CREWS_STATE: List[Dict[str, Any]] = [
     {"crew_id": "CD-CREW-1", "station": "مركز دفاع مدني المدينة", "status": "AVAILABLE", "assigned_incident": None},
     {"crew_id": "CD-CREW-2", "station": "مركز دفاع مدني الشمال", "status": "AVAILABLE", "assigned_incident": None},
@@ -54,14 +54,34 @@ def init_db() -> None:
             agent_reasoning TEXT,
             status TEXT NOT NULL,
             human_decision TEXT,
-            human_decided_at TEXT
+            human_decided_at TEXT,
+            trace_json TEXT
         )
     """)
+    # ترقية آمنة لقاعدة البيانات القديمة بإضافة عمود trace_json إن لم يكن موجوداً
+    try:
+        cur.execute("ALTER TABLE incidents ADD COLUMN trace_json TEXT")
+    except sqlite3.OperationalError:
+        pass
     conn.commit()
     conn.close()
 
 
 init_db()
+
+
+def save_incident_trace(incident_id: int, trace: List[Dict[str, Any]]) -> None:
+    """Persists the agent's real tool-call trace in SQLite so it survives restarts."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        conn.execute(
+            "UPDATE incidents SET trace_json = ? WHERE id = ?",
+            (json.dumps(trace, ensure_ascii=False), incident_id),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
 
 
 # --- أداة 1 حقيقية: تحويل الموقع الجغرافي عبر OpenStreetMap Nominatim ---
@@ -91,14 +111,14 @@ def geocode_jordan_location(place_name: str) -> Dict[str, Any]:
             "found": False,
             "lat": 31.9539,
             "lon": 35.9106,
-            "display_name": f"{place_name} (Fallback: Amman Center)",
+            "display_name": f"{place_name} (Fallback: Amman Center — يتطلب تأكيد الموقع)",
             "source": f"Fallback due to network error: {e}",
         }
     return {
         "found": False,
         "lat": 31.9539,
         "lon": 35.9106,
-        "display_name": f"{place_name} (Default Amman Coordinates)",
+        "display_name": f"{place_name} (موقع غير دقيق — يتطلب تأكيد هاتفي)",
         "source": "OpenStreetMap Nominatim (No exact match)",
     }
 
@@ -170,20 +190,18 @@ def compute_priority_and_dispatch_plan(
 
     score = round(0.35 * h + 0.25 * c + 0.20 * e + 0.10 * w + 0.10 * d, 1)
     if score >= 80:
-        level = "حرجة (CRITICAL)"
+        level = "حرجة (P1 - CRITICAL)"
     elif score >= 60:
-        level = "عالية (HIGH)"
+        level = "عالية (P2 - HIGH)"
     elif score >= 40:
-        level = "متوسطة (MEDIUM)"
+        level = "متوسطة (P3 - MEDIUM)"
     else:
-        level = "مراقبة (MONITOR)"
+        level = "مراقبة (P4 - MONITOR)"
 
-    # حساب مسافة الانجراف المائي (السرعة × الزمن) وتحويلها لإزاحة تقريبية بالدرجات
     drift_m = round(max(0.0, flow_speed_ms) * max(1.0, elapsed_minutes) * 60.0, 1)
     drift_deg_lat = (drift_m / 111320.0) * 0.7
     drift_deg_lon = (drift_m / (111320.0 * math.cos(math.radians(lat)))) * 0.7
 
-    # نقاط الملاحة الـ 5 للدرون الحراري (Waypoints)
     waypoints = [
         {"id": 1, "name": "نقطة الإقلاع الآمنة (Home/CD Station)", "lat": round(lat + 0.004, 6), "lon": round(lon - 0.004, 6), "alt_m": 40},
         {"id": 2, "name": "البؤرة الأساسية (Primary Incident)", "lat": round(lat, 6), "lon": round(lon, 6), "alt_m": 30},
@@ -192,7 +210,6 @@ def compute_priority_and_dispatch_plan(
         {"id": 5, "name": "نقطة التحليق الآمن والترحيل (Safe Hover)", "lat": round(lat + 0.0005, 6), "lon": round(lon - 0.0008, 6), "alt_m": 50},
     ]
 
-    # بروتوكول الدفاع المدني: لا يُلغى الفريق الأول إذا كان في مهمة؛ يُحرّك فريق ثانٍ متاح
     available = [cr for cr in CREWS_STATE if cr["status"] == "AVAILABLE"]
     busy = [cr for cr in CREWS_STATE if cr["status"] == "BUSY"]
     if available:
@@ -259,7 +276,6 @@ def create_incident_awaiting_human_ok(
     conn.commit()
     conn.close()
 
-    # تحديث حالة الفريق الموصى به كمُرشّح (لا يتحرك فعلياً إلا بعد Human OK)
     return {
         "incident_id": incident_id,
         "status": "AWAITING_HUMAN_OK",

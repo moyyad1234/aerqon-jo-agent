@@ -10,7 +10,7 @@ import folium
 import pydeck as pdk
 
 # =========================================================
-# AERQON JO | غرفة العمليات والمحاكاة ثلاثية الأبعاد
+# AERQON JO | التوأم الرقمي للدرون والطقس والملاحة الذكية
 # =========================================================
 st.set_page_config(
     page_title="AERQON JO - محاكاة الدرون والطقس 3D",
@@ -21,59 +21,82 @@ st.set_page_config(
 st.title("🚁 AERQON JO – التوأم الرقمي للدرون والطقس والملاحة الذكية")
 
 DEFAULT_LAT, DEFAULT_LON = 32.540833, 35.857222  # مركز دفاع مدني إربد
+RENDER_API_URL = os.getenv(
+    "AERQON_API_URL",
+    "https://aerqon-jo-agent.onrender.com/api/incidents"
+)
 
 
 # =========================================================
-# قراءة آخر بلاغ حي من قاعدة بيانات الوكيل (aerqon.db)
+# جلب آخر بلاغ حي (محلياً من aerqon.db أو سحابياً من Render API)
 # =========================================================
-def load_latest_agent_incident(db_path="aerqon.db"):
-    if not os.path.exists(db_path):
-        return None
+def load_latest_agent_incident(db_path="aerqon.db", api_url=RENDER_API_URL):
+    # 1) المحاولة الأولى: قاعدة البيانات المحلية (عند التشغيل مع الـ ESP32)
+    if os.path.exists(db_path):
+        try:
+            conn = sqlite3.connect(db_path)
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            tables = [
+                r[0] for r in cur.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            ]
+            target_table = next(
+                (t for t in ("incidents", "reports", "alerts") if t in tables),
+                tables[0] if tables else None
+            )
+            if target_table:
+                row = cur.execute(
+                    f"SELECT * FROM {target_table} ORDER BY rowid DESC LIMIT 1"
+                ).fetchone()
+                conn.close()
+                if row:
+                    data = dict(row)
+                    lat = data.get("lat") if data.get("lat") is not None else data.get("latitude")
+                    lon = data.get("lon") if data.get("lon") is not None else data.get("longitude")
+                    if lat is not None and lon is not None:
+                        return {
+                            "id": data.get("id") or "LIVE",
+                            "lat": float(lat),
+                            "lon": float(lon),
+                            "type": data.get("report_type") or data.get("type") or "بلاغ طارئ",
+                            "score": data.get("priority_score") or data.get("score") or "—",
+                            "location": data.get("location_text") or data.get("location_name") or f"{float(lat):.4f}, {float(lon):.4f}",
+                            "status": data.get("status") or "PENDING",
+                            "source_label": "قاعدة البيانات المحلية (aerqon.db)",
+                        }
+            else:
+                conn.close()
+        except Exception:
+            pass
+
+    # 2) المحاولة الثانية: الجلب الحي من سيرفر Render (عند التشغيل على Streamlit Cloud)
     try:
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        cur = conn.cursor()
-        tables = [
-            r[0] for r in cur.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
-        ]
-        target_table = None
-        for candidate in ("reports", "incidents", "alerts"):
-            if candidate in tables:
-                target_table = candidate
-                break
-        if not target_table and tables:
-            target_table = tables[0]
-        if not target_table:
-            conn.close()
-            return None
-
-        row = cur.execute(
-            f"SELECT * FROM {target_table} ORDER BY rowid DESC LIMIT 1"
-        ).fetchone()
-        conn.close()
-        if not row:
-            return None
-
-        data = dict(row)
-        lat = data.get("lat") if data.get("lat") is not None else data.get("latitude")
-        lon = data.get("lon") if data.get("lon") is not None else data.get("longitude")
-        if lat is None or lon is None:
-            return None
-
-        return {
-            "id": data.get("id") or data.get("report_id") or "LIVE",
-            "lat": float(lat),
-            "lon": float(lon),
-            "type": data.get("report_type") or data.get("type") or "بلاغ طارئ",
-            "priority": data.get("priority_level") or data.get("priority") or data.get("risk_level") or "—",
-            "score": data.get("priority_score") or data.get("score") or "—",
-            "location": data.get("location_name") or data.get("address") or f"{float(lat):.4f}, {float(lon):.4f}",
-            "status": data.get("status") or "PENDING",
-        }
+        req = urllib.request.Request(
+            api_url,
+            headers={"User-Agent": "AERQON-JO-3D-Twin/1.0"}
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        incidents = payload.get("incidents", [])
+        valid = [i for i in incidents if i.get("lat") is not None and i.get("lon") is not None]
+        if valid:
+            latest = max(valid, key=lambda x: x.get("id", 0))
+            return {
+                "id": latest.get("id", "CLOUD"),
+                "lat": float(latest["lat"]),
+                "lon": float(latest["lon"]),
+                "type": latest.get("report_type") or "بلاغ طارئ",
+                "score": latest.get("priority_score", "—"),
+                "location": latest.get("location_text") or f"{float(latest['lat']):.4f}, {float(latest['lon']):.4f}",
+                "status": latest.get("status", "AWAITING_HUMAN_OK"),
+                "source_label": "السحابة الحية (Render Live API)",
+            }
     except Exception:
-        return None
+        pass
+
+    return None
 
 
 # =========================================================
@@ -125,25 +148,25 @@ st.sidebar.header("🎛️ لوحة تحكم AERQON JO")
 live_incident = load_latest_agent_incident()
 
 use_live_db = st.sidebar.checkbox(
-    "🔗 ربط مع آخر بلاغ حي من الوكيل (aerqon.db)",
+    "🔗 ربط مع آخر بلاغ حي من الوكيل",
     value=bool(live_incident),
     disabled=not bool(live_incident)
 )
 
-if st.sidebar.button("🔄 تحديث البلاغات من الوكيل", use_container_width=True):
+if st.sidebar.button("🔄 تحديث آخر بلاغ من الوكيل", use_container_width=True):
     st.rerun()
 
 if use_live_db and live_incident:
     REF_LAT, REF_LON = live_incident["lat"], live_incident["lon"]
     st.success(
-        f"📡 **متصل بالوكيل الحي (aerqon.db)** — بلاغ #{live_incident['id']} | "
-        f"النوع: `{live_incident['type']}` | الأولوية: `{live_incident['priority']}` ({live_incident['score']}) | "
-        f"الموقع: {live_incident['location']} | الحالة: `{live_incident['status']}`"
+        f"📡 **متصل بالوكيل الحي ({live_incident['source_label']})** — "
+        f"بلاغ #{live_incident['id']} | الأولوية: `{live_incident['score']}/100` | "
+        f"الموقع: **{live_incident['location']}** | الحالة: `{live_incident['status']}`"
     )
 else:
     REF_LAT, REF_LON = DEFAULT_LAT, DEFAULT_LON
     if not live_incident:
-        st.sidebar.caption("ℹ️ لا يوجد بلاغات محفوظة في aerqon.db حالياً (يعرض سيناريو إربد الافتراضي).")
+        st.sidebar.caption("ℹ️ لا يوجد بلاغات نشطة حالياً (يعرض سيناريو إربد الافتراضي).")
 
 weather = get_live_weather(REF_LAT, REF_LON)
 
@@ -233,7 +256,7 @@ incident_gps = (REF_LAT, REF_LON) if (use_live_db and live_incident) else enu_to
 
 
 # =========================================================
-# مسار المسح الجوي ذو الـ 5 نقاط (المركز + 4 اتجاهات)
+# مسار المسح الجوي ذو الـ 5 نقاط
 # =========================================================
 waypoints_enu = [
     (0, 0),

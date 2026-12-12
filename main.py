@@ -244,7 +244,7 @@ async def submit_citizen_report(
         "incident": incident_data,
         "summary": result["summary"],
         "trace": result["trace"],
-        "first_aid": FIRST_AID_PROTOCOLS[aid_key],
+        "first_aid": FIRST_AID_PROTOCOLS[aid_key] if incident_data else None,
     }
 
 
@@ -257,7 +257,7 @@ def list_incidents():
     incidents = []
     for r in rows:
         item = dict(r)
-        item["trace"] = AGENT_TRACES.get(item["id"], [])
+        item["trace"] = AGENT_TRACES.get(item["id"]) or json.loads(item.get("trace_json") or "[]")
         incidents.append(item)
     alerts_10km = [
         {"incident_id": i["id"], "location": i["location_text"], "lat": i["lat"], "lon": i["lon"], "time": i["human_decided_at"]}
